@@ -37,7 +37,7 @@ jobs:
         run: |
           git config user.name "hlidac-aut"
           git config user.email "hlidac-aut@users.noreply.github.com"
-          git add seen.json
+          git add seen.json odeslano.csv 2>/dev/null || git add seen.json
           git diff --staged --quiet || git commit -m "aktualizace viděných inzerátů"
           for i in 1 2 3; do
             git pull --rebase -X theirs origin main && git push && break
