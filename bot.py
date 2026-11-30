@@ -197,7 +197,8 @@ MODELS = [
 PART_START = ["motor", "převodovk", "prevodovk", "dveře", "dvere", "světl", "svetl", "nárazník",
               "naraznik", "kola", "pneu", "disky", "alu kola", "sedačk", "kapota", "blatník",
               "hlava", "turbo", "vstřik", "vstrik", "airbag", "rozprodám", "rozprodam",
-              "díly", "dily", "náhradní díly", "nahradni dily", "zrcátk", "volant", "řídicí", "jednotka"]
+              "díly", "dily", "náhradní díly", "nahradni dily", "zrcátk", "volant", "řídicí", "jednotka",
+              "sada", "zimní", "zimni", "letní", "letni", "alu", "rezerv", "prodám kola", "prodam kola"]
 
 
 def detect_model(title):
@@ -212,9 +213,32 @@ def detect_model(title):
     return None, None
 
 
+PART_WORDS = re.compile(
+    r"(?<![a-zá-ž])(kola|disky|disk|pneu|pneumatik\w*|elektrony|poklice|plechovky|"
+    r"převodovk\w*|prevodovk\w*|nárazník\w*|naraznik\w*|dveře|dvere|kapot\w*|blatník\w*|blatnik\w*|"
+    r"světl\w*|svetl\w*|sedačk\w*|sedack\w*|zrcátk\w*|zrcatk\w*|vstřik\w*|vstrik\w*|"
+    r"rozprodám|rozprodam|rozprodej|díly|dily|dil|díl|střešní nosič|strešní nosič|nosič|"
+    r"tažné|tazne|autorádio|autoradio|rádio|radio|navigace|airbag\w*|interiér|interier|"
+    r"kompletní motor|kompletni motor|holý motor|holy motor|blok motoru|hlava motoru|"
+    r"motor s převodovkou|motor a převodovka|turbodmychadlo|výfuk|vyfuk|katalyzátor|"
+    r"tlumič\w*|tlumic\w*|pružin\w*|ramen\w*|čerpadlo|cerpadlo|alternátor|startér|starter)"
+    r"(?![a-zá-ž])")
+WHOLE_CAR_PHRASES = ["na díly", "na dily", "na náhradní díly", "na nahradni dily", "na nd",
+                     "jako díly", "jako dily", "jako celek", "i na díly", "nebo na díly",
+                     "tažné zařízení", "tazne zarizeni", "s tažným", "s taznym", "+ tažné", "+ tazne",
+                     "xenony", "+ kola", "zimní kola", "zimni kola", "letní kola", "letni kola",
+                     "2 sady kol", "sada kol"]
+
+
 def looks_like_part(title):
+    """True = inzerát na díl (kola, motor, převodovka…), ne na celé auto."""
     t = (title or "").lower().strip()
-    return any(t.startswith(p) for p in PART_START)
+    if any(t.startswith(p) for p in PART_START):
+        return True
+    for ph in WHOLE_CAR_PHRASES:       # celé auto „na díly“ / „+ zimní kola“ není díl
+        t = t.replace(ph, " ")
+    return PART_WORDS.search(t) is not None
+
 
 
 # ---------------------------------------------------------------- zdroje
@@ -828,6 +852,9 @@ def run_models(cfg, seen, now, st, budget):
         st["new"] += len(new)
 
         for l in new:
+            if looks_like_part(l["title"]):
+                count(st, "díl, ne celé auto")
+                continue
             if not passes_filters(l, s, cfg):
                 count(st, "daleko" if l.get("distance") or too_far(l, cfg) else "filtr (cena/rok/km/palivo)")
                 continue
