@@ -24,6 +24,7 @@ from bs4 import BeautifulSoup
 BASE = Path(__file__).resolve().parent
 CONFIG_FILE = BASE / "config.yaml"
 SEEN_FILE = BASE / "seen.json"
+SENT_LOG = BASE / "odeslano.csv"
 HOME = {}  # doplní se z config.yaml (home)
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -777,8 +778,32 @@ def first_run(name, pool, seen, cfg):
     return True
 
 
+def log_sent(l, s, val, kw, kind):
+    """Zapíše poslané auto do odeslano.csv (čte ho Claude z GitHubu). Drží posledních 500 řádků."""
+    import csv
+    head = ["cas", "typ", "hledani", "nazev", "cena", "rok", "km", "motor", "lokalita", "trh_median",
+            "sleva_pct", "marze", "prostor_na_opravu", "srovnani", "pocet_srovnani", "prodejce_aut",
+            "klicova_slova", "zdroj", "url"]
+    row = [prague_now().strftime("%Y-%m-%d %H:%M"), kind, s.get("name", ""), l["title"], l["price"] or "",
+           l["year"] or "", l["km"] or "", specs_label(l), l.get("location", ""),
+           int(val["median"]) if val else "", round(val["discount"]) if val else "",
+           int(val["margin"]) if val else "", int(val["repair_room"]) if val and "repair_room" in val else "",
+           val["basis"] if val else "", val["count"] if val else "", l.get("seller_ads", ""),
+           ", ".join(kw), l["source"], l["url"]]
+    rows = []
+    if SENT_LOG.exists():
+        with SENT_LOG.open(encoding="utf-8", newline="") as f:
+            rows = list(csv.reader(f))[1:]
+    rows = (rows + [[str(x) for x in row]])[-500:]
+    with SENT_LOG.open("w", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(head)
+        w.writerows(rows)
+
+
 def run_models(cfg, seen, now, st, budget):
     sent = 0
+    candidates = []
     for s in cfg["searches"]:
         pool = []
         if s.get("bazos_query"):
@@ -810,23 +835,32 @@ def run_models(cfg, seen, now, st, budget):
             kw = [k for k in cfg.get("keywords", []) if k.lower() in text_of(l)]
             n = cfg["notify"]
             remember_top(st, l, val, s["name"])
-            cheap = (val is not None
-                     and val["margin"] >= n.get("min_margin", 5000)
-                     and val["discount"] >= n.get("min_discount_pct", 0)
-                     and (val["precise"] or not n.get("only_precise", False)))
-            if not (cheap or (kw and n.get("on_keywords", True))):
-                count(st, "malá marže" if val else "nejde ocenit")
+            if val is None:
+                count(st, "nejde ocenit")
                 continue
-            if sent >= budget:
-                count(st, "limit zpráv")
+            if n.get("only_precise", True) and not val["precise"]:
+                count(st, "nepřesné srovnání (jiný motor)")
                 continue
-            if not check_seller(l, cfg, st):
+            need = n.get("keyword_min_margin", 10000) if kw else n.get("min_margin", 20000)
+            if val["margin"] < need or val["discount"] < n.get("min_discount_pct", 15):
+                count(st, "malá marže")
                 continue
-            ai = claude_eval(l, val, cfg) if cfg["claude"]["enabled"] else None
-            tg_send(cfg, build_message(l, s, val, kw, ai, cfg), l["image"])
-            log(f"  -> posláno: {l['title']} ({l['price']} Kč)")
-            sent += 1
-            time.sleep(1)
+            candidates.append((val["margin"], l, s, val, kw))
+
+    # pošli jen nejlepší kusy z celého běhu, seřazené podle marže
+    candidates.sort(key=lambda x: -x[0])
+    for margin, l, s, val, kw in candidates:
+        if sent >= budget:
+            count(st, "limit zpráv (horší kusy)")
+            continue
+        if not check_seller(l, cfg, st):
+            continue
+        ai = claude_eval(l, val, cfg) if cfg["claude"]["enabled"] else None
+        tg_send(cfg, build_message(l, s, val, kw, ai, cfg), l["image"])
+        log(f"  -> posláno: {l['title']} ({l['price']} Kč, marže {int(margin)})")
+        log_sent(l, s, val, kw, "model")
+        sent += 1
+        time.sleep(1)
     return sent
 
 
@@ -909,6 +943,7 @@ def run_hunter(cfg, seen, now, st, budget):
         msg = msg.replace("\n📊", f"\n{extra}\n📊", 1)
         tg_send(cfg, msg, l["image"])
         log(f"  -> lovec posláno: {l['title']} ({l['price']} Kč)")
+        log_sent(l, s, val, kw, "lovec")
         sent += 1
         time.sleep(1)
     return sent
